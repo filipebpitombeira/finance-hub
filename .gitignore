@@ -96,3 +96,4 @@ archive.zip
 .ruff_cache/
 PostgreSQL.txt
 memory/test_credentials.md
+*.code-workspace
