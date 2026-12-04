@@ -235,7 +235,8 @@ def test_admin_reset_password_revokes_old_cookie_and_bearer_tokens(api):
     client, _, server = api
     admin = headers(server, "admin", "admin@example.com")
     old_login = client.post("/api/auth/login", json={"email": "other@example.com", "password": "other-test-password"})
-    old_token = old_login.json()["token"]
+    old_token = old_login.cookies["access_token"]
+    assert "token" not in old_login.json()
     response = client.post("/api/users/other/reset-password", headers=admin, json={"password": "nova-senha-test"})
     assert response.status_code == 200
     assert "set-cookie" not in response.headers
@@ -247,9 +248,10 @@ def test_admin_reset_password_revokes_old_cookie_and_bearer_tokens(api):
     assert new_login.status_code == 200
     assert "session_version" not in new_login.json()
     assert client.get("/api/auth/me").status_code == 200
-    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_login.json()['token']}"}).status_code == 200
+    new_token = new_login.cookies["access_token"]
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_token}"}).status_code == 200
     assert client.post("/api/users/other/reset-password", headers=admin, json={"password": "outra-senha-test"}).status_code == 200
-    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_login.json()['token']}"}).status_code == 401
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_token}"}).status_code == 401
 
 
 def test_user_editing_and_password_reset_reject_unauthorized_or_invalid_requests(api):

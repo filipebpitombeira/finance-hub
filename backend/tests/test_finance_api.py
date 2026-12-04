@@ -250,15 +250,13 @@ def test_transfers_pending_installments_categories_budgets_and_goals():
 def test_financial_records_are_scoped_to_the_authenticated_user():
     suffix = uuid.uuid4().hex[:8]
     email = f"finance-{suffix}@example.com"
-    registration = requests.post(
+    user_session = requests.Session()
+    registration = user_session.post(
         f"{BASE_URL}/api/auth/register",
         json={"name": "Usuário de teste", "email": email, "password": "finance12345"},
         timeout=15,
     )
     assert registration.status_code == 200, registration.text
-
-    user_session = requests.Session()
-    user_session.headers.update({"Authorization": f"Bearer {registration.json()['token']}"})
     created = user_session.post(
         f"{BASE_URL}/api/accounts",
         json={"name": f"Privada {suffix}", "type": "Carteira", "initial_balance": 25},
@@ -291,15 +289,14 @@ def test_financial_records_are_scoped_to_the_authenticated_user():
 def test_user_cannot_update_profile_but_can_change_password():
     suffix = uuid.uuid4().hex[:8]
     email = f"profile-{suffix}@example.com"
-    registration = requests.post(
+    session = requests.Session()
+    registration = session.post(
         f"{BASE_URL}/api/auth/register",
         json={"name": "Perfil de teste", "email": email, "password": "initial123"},
         timeout=15,
     )
     assert registration.status_code == 200, registration.text
 
-    session = requests.Session()
-    session.headers.update({"Authorization": f"Bearer {registration.json()['token']}"})
     profile = session.put(
         f"{BASE_URL}/api/auth/profile",
         json={

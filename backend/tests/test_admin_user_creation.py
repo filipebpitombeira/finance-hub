@@ -77,7 +77,7 @@ def test_creation_requires_configured_administrator(api, monkeypatch):
     assert login.json()["is_admin"] is False
     assert client.post("/api/users", json=payload).status_code == 403
     client.post("/api/auth/login", json={"email": "admin@example.com", "password": "admin-test-password"})
-    monkeypatch.delenv("ADMIN_PASSWORD")
+    monkeypatch.delenv("ADMIN_EMAIL")
     assert client.get("/api/auth/me").json()["is_admin"] is False
     assert client.post("/api/users", json=payload).status_code == 403
     assert len(users) == 2
@@ -98,5 +98,6 @@ def test_public_registration_remains_available(api):
     response = client.post("/api/auth/register", json={"name": "Pessoa", "email": "pessoa@example.com", "password": "senha-inicial"})
     assert response.status_code == 200
     assert response.json()["is_admin"] is False
-    assert response.json()["token"]
+    assert "token" not in response.json()
+    assert "access_token" in response.cookies
     assert client.get("/api/auth/me").json()["id"] == response.json()["id"]

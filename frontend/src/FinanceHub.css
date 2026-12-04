@@ -436,3 +436,19 @@
 @media(max-width:850px){.fh-advanced-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.fh-feature-row{align-items:flex-start;flex-direction:column}.fh-feature-row-actions{justify-content:flex-start}.fh-import-footer{align-items:stretch;flex-direction:column}}
 @media(max-width:620px){.fh-import-controls{grid-template-columns:1fr}.fh-advanced-filters{padding:14px 12px}.fh-feature-row-actions{width:100%}.fh-feature-row-actions .fh-button{flex:1;white-space:normal}}
 @media(max-width:390px){.fh-advanced-filters{grid-template-columns:1fr}}
+.fh-sidebar-action{position:relative}
+.fh-update-dot{position:absolute;top:5px;right:4px;width:7px;height:7px;border-radius:50%;background:#e0a33c;box-shadow:0 0 0 2px var(--fh-forest)}
+.fh-update-badge{display:inline-flex;align-items:center;min-height:19px;padding:0 7px;border-radius:5px;background:#fff3db;color:#936517;font-size:10px;font-weight:650;white-space:nowrap}
+.fh-settings-action .fh-update-badge{margin-left:auto}
+.fh-update-meta{display:grid;grid-template-columns:max-content 1fr;gap:8px 16px;margin:4px 0 22px;font-size:12px}
+.fh-update-meta dt{color:var(--fh-muted)}
+.fh-update-meta dd{margin:0;color:var(--fh-ink);overflow-wrap:anywhere}
+.fh-update-settings{margin-top:6px;padding-top:18px;border-top:1px solid var(--fh-line)}
+.fh-update-headline{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:4px 0 12px;font-size:13px;font-weight:600;color:var(--fh-ink)}
+.fh-update-commits{list-style:none;margin:0 0 12px;padding:0;border:1px solid var(--fh-line);border-radius:8px;max-height:260px;overflow:auto}
+.fh-update-commits li{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:baseline;padding:9px 12px;border-bottom:1px solid var(--fh-line);font-size:12px}
+.fh-update-commits li:last-child{border-bottom:0}
+.fh-update-commits code{font-size:11px;color:var(--fh-forest)}
+.fh-update-commits small{color:var(--fh-muted);font-size:10px;white-space:nowrap}
+.fh-update-log{margin:0 0 14px;padding:12px;max-height:220px;overflow:auto;border-radius:8px;background:#1d2b24;color:#dce6dd;font-size:11px;line-height:1.55;white-space:pre-wrap}
+@media(max-width:620px){.fh-update-commits li{grid-template-columns:auto 1fr}.fh-update-commits small{grid-column:2}}

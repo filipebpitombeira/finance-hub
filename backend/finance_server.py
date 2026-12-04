@@ -4,8 +4,11 @@ import logging
 import os
 import io
 import json
+import threading
+import time
 import uuid
 import zipfile
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from calendar import monthrange
 from typing import Literal
@@ -21,6 +24,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 from sqlalchemy.exc import IntegrityError
 
 from database import PostgresDocumentStore
+from system_update import create_update_router
 
 load_dotenv()
 
@@ -53,6 +57,11 @@ class RegisterInput(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: str
     password: str = Field(min_length=8)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str):
+        return validate_admin_password(value)
 
 
 class AdminUserDetails(BaseModel):
@@ -137,6 +146,11 @@ class ProfileUpdate(BaseModel):
 class PasswordUpdate(BaseModel):
     current_password: str
     new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str):
+        return validate_admin_password(value)
 
 
 class AssistantTurn(BaseModel):
@@ -264,6 +278,9 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
 
+DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"usuario-inexistente", bcrypt.gensalt()).decode()
+
+
 def verify_password(password: str, password_hash: str) -> bool:
     try:
         return bcrypt.checkpw(password.encode(), password_hash.encode())
@@ -276,9 +293,74 @@ def token_for(user_id: str, email: str, session_version: str | None = None) -> s
     return jwt.encode({"sub": user_id, "email": email, "exp": expires, "session_version": session_version}, os.environ["JWT_SECRET"], algorithm=JWT_ALGORITHM)
 
 
+def admin_email() -> str:
+    return os.getenv("ADMIN_EMAIL", "").strip().lower()
+
+
 def is_admin(user: dict) -> bool:
-    admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
-    return bool(admin_email and os.getenv("ADMIN_PASSWORD", "") and user.get("email", "").lower() == admin_email)
+    # ADMIN_PASSWORD só é usada para criar a conta do administrador na primeira inicialização;
+    # depois disso pode (e deve) ser removida do .env.
+    email = admin_email()
+    return bool(email and user.get("email", "").lower() == email)
+
+
+class LoginThrottle:
+    """Limita tentativas de senha erradas por IP+e-mail e por IP, em memória."""
+
+    def __init__(self, per_account: int = 5, per_ip: int = 30, window: int = 900):
+        self.per_account, self.per_ip, self.window = per_account, per_ip, window
+        self.failures: dict[tuple, deque] = {}
+        self.lock = threading.Lock()
+
+    def _recent(self, key: tuple, now: float) -> deque:
+        entries = self.failures.setdefault(key, deque())
+        while entries and now - entries[0] > self.window:
+            entries.popleft()
+        return entries
+
+    def retry_after(self, ip: str, email: str) -> int:
+        now = time.monotonic()
+        with self.lock:
+            waits = [
+                int(self.window - (now - entries[0])) + 1
+                for key, limit in ((("account", ip, email), self.per_account), (("ip", ip), self.per_ip))
+                if len(entries := self._recent(key, now)) >= limit
+            ]
+        return max(waits, default=0)
+
+    def fail(self, ip: str, email: str):
+        now = time.monotonic()
+        with self.lock:
+            self._recent(("account", ip, email), now).append(now)
+            self._recent(("ip", ip), now).append(now)
+
+    def succeed(self, ip: str, email: str):
+        with self.lock:
+            self.failures.pop(("account", ip, email), None)
+
+    def reset(self):
+        with self.lock:
+            self.failures.clear()
+
+
+login_throttle = LoginThrottle()
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "desconhecido"
+
+
+def check_password_attempt(request: Request, email: str, password: str, password_hash: str) -> bool:
+    ip = client_ip(request)
+    wait = login_throttle.retry_after(ip, email)
+    if wait:
+        minutes = max(1, round(wait / 60))
+        raise HTTPException(429, f"Muitas tentativas incorretas. Tente novamente em {minutes} minuto(s).", headers={"Retry-After": str(wait)})
+    if verify_password(password, password_hash):
+        login_throttle.succeed(ip, email)
+        return True
+    login_throttle.fail(ip, email)
+    return False
 
 
 def public_user(user: dict):
@@ -333,8 +415,15 @@ def set_session(response: Response, user: dict):
         httponly=True,
         max_age=86400,
         samesite="lax",
-        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+        secure=cookie_secure(),
     )
+
+
+def cookie_secure() -> bool:
+    configured = os.getenv("COOKIE_SECURE", "").strip().lower()
+    if configured in {"true", "false"}:
+        return configured == "true"
+    return os.getenv("FRONTEND_URL", "").strip().lower().startswith("https://")
 
 
 def owned_document(document: dict | None, label: str):
@@ -369,6 +458,8 @@ async def account_balances(user_id: str):
 
 async def create_user(data: RegisterInput | AdminUserInput, shared_owner_id: str | None = None):
     email = data.email.lower().strip()
+    if email == admin_email():
+        raise HTTPException(409, "Este e-mail está reservado para o administrador")
     if await db.users.find_one({"email": email}):
         raise HTTPException(409, "Este e-mail já está cadastrado")
     user = {
@@ -389,9 +480,8 @@ async def create_user(data: RegisterInput | AdminUserInput, shared_owner_id: str
 @api.post("/auth/register")
 async def register(data: RegisterInput, response: Response):
     user = await create_user(data)
-    safe_user = public_user(user)
     set_session(response, user)
-    return {**safe_user, "token": token_for(user["id"], user["email"], user.get("session_version"))}
+    return public_user(user)
 
 
 @api.post("/users", status_code=201)
@@ -419,7 +509,7 @@ async def update_user_details(user_id: str, data: AdminUserDetails, user=Depends
     existing = await db.users.find_one({"email": email})
     if existing and existing["id"] != user_id:
         raise HTTPException(409, "Este e-mail já está cadastrado")
-    if email == os.getenv("ADMIN_EMAIL", "").strip().lower():
+    if email == admin_email():
         raise HTTPException(409, "Este e-mail está reservado para o administrador")
     try:
         result = await db.users.update_one({"id": user_id}, {"$set": {"name": data.name, "email": email}})
@@ -456,13 +546,15 @@ async def update_user_access(user_id: str, data: SharedAccessInput, user=Depends
 
 
 @api.post("/auth/login")
-async def login(data: LoginInput, response: Response):
-    user = await db.users.find_one({"email": data.email.lower().strip()})
-    if not user or not user.get("active", True) or not verify_password(data.password, user.get("password_hash", "")):
+async def login(data: LoginInput, request: Request, response: Response):
+    email = data.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    password_hash = (user or {}).get("password_hash") or DUMMY_PASSWORD_HASH
+    valid = check_password_attempt(request, email, data.password, password_hash)
+    if not user or not user.get("active", True) or not valid:
         raise HTTPException(401, "E-mail ou senha inválidos")
-    safe_user = public_user(user)
     set_session(response, user)
-    return {**safe_user, "token": token_for(user["id"], user["email"], user.get("session_version"))}
+    return public_user(user)
 
 
 @api.get("/auth/me")
@@ -499,14 +591,17 @@ async def update_profile(data: ProfileUpdate, user=Depends(admin_user)):
 
 
 @api.post("/auth/change-password")
-async def change_password(data: PasswordUpdate, user=Depends(current_user)):
-    if not verify_password(data.current_password, user.get("password_hash", "")):
+async def change_password(data: PasswordUpdate, request: Request, response: Response, user=Depends(current_user)):
+    if not check_password_attempt(request, user["email"], data.current_password, user.get("password_hash", "")):
         raise HTTPException(400, "A senha atual está incorreta")
+    session_version = uuid.uuid4().hex
     await db.users.update_one(
         {"id": user["id"]},
-        {"$set": {"password_hash": hash_password(data.new_password)}},
+        {"$set": {"password_hash": hash_password(data.new_password), "session_version": session_version}},
     )
-    return {"message": "Senha alterada com sucesso"}
+    # Encerra as demais sessões e mantém conectada apenas esta.
+    set_session(response, {**user, "session_version": session_version})
+    return {"message": "Senha alterada com sucesso. As outras sessões foram encerradas."}
 
 
 @api.post("/auth/logout")
@@ -1187,6 +1282,11 @@ async def download_backup(user=Depends(require_finance(*(f"{module}:view" for mo
     )
 
 
+api.include_router(create_update_router(
+    lambda: db,
+    admin_user,
+    lambda request, user, password: check_password_attempt(request, user["email"], password, user.get("password_hash", "")),
+))
 app.include_router(api)
 app.add_middleware(
     CORSMiddleware,
@@ -1223,6 +1323,8 @@ async def startup():
                     {"$set": {"email": admin_email, "password_hash": hash_password(admin_password)}},
                 )
             else:
+                if len(admin_password) < 12:
+                    logger.warning("ADMIN_PASSWORD tem menos de 12 caracteres; use uma senha mais longa")
                 await db.users.insert_one({
                     "id": str(uuid.uuid4()),
                     "name": "Administrador",

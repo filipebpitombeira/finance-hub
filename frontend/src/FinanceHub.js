@@ -10,6 +10,7 @@ import {
   BookOpen,
   BriefcaseBusiness,
   Camera,
+  CloudDownload,
   CalendarDays,
   Check,
   CreditCard,
@@ -55,21 +56,21 @@ import { CategoriesPage, PlanningPage } from "@/FinanceManagementPages";
 import { RecurrencesPage, StatementImportPage } from "@/FinanceFeaturesPages";
 import { categoryLabel } from "@/financeLabels";
 import TrainingPage from "@/TrainingPage";
+import SystemUpdatePage from "@/SystemUpdatePage";
 
+// Em desenvolvimento a API usa o mesmo host da página (localhost ou 127.0.0.1) para que
+// o cookie de sessão httponly seja enviado: a sessão não fica mais no localStorage.
 const API_ORIGIN = process.env.REACT_APP_API_URL || (
   process.env.NODE_ENV === "development"
-    ? "http://127.0.0.1:8001"
+    ? `${window.location.protocol}//${window.location.hostname}:8001`
     : process.env.REACT_APP_BACKEND_URL || ""
 );
 const http = axios.create({
   baseURL: `${API_ORIGIN.replace(/\/+$/, "")}/api`,
   withCredentials: true,
 });
-http.interceptors.request.use((config) => {
-  const token = localStorage.getItem("finance_token");
-  if (token) config.headers.Authorization = `Bearer ${token}`;
-  return config;
-});
+// Remove o token salvo por versões anteriores, que ficava exposto a scripts da página.
+localStorage.removeItem("finance_token");
 
 const chartColors = ["#1f6248", "#82a58c", "#c59a51", "#ad5141", "#647b75", "#c7d2c4", "#8a6c91"];
 const permissionModules = [
@@ -117,7 +118,6 @@ function AuthPage({ onAuthenticated }) {
     setSubmitting(true);
     try {
       const { data } = await http.post(registering ? "/auth/register" : "/auth/login", form);
-      localStorage.setItem("finance_token", data.token);
       await onAuthenticated(data);
       navigate("/");
     } catch (requestError) {
@@ -372,6 +372,7 @@ function AppLayout({ user, onLogout, onUserUpdated, children }) {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [backupLoading, setBackupLoading] = useState(false);
   const [backupError, setBackupError] = useState("");
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   const location = useLocation();
   useEffect(() => {
     setMenuOpen(false);
@@ -389,6 +390,16 @@ function AppLayout({ user, onLogout, onUserUpdated, children }) {
     document.addEventListener("pointerdown", closeOnOutsideClick);
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!user?.is_admin) return undefined;
+    let cancelled = false;
+    http.get("/system/updates")
+      .then(({ data }) => (data.enabled ? http.get("/system/updates/check") : { data: { available: false } }))
+      .then(({ data }) => { if (!cancelled) setUpdateAvailable(Boolean(data.available)); })
+      .catch(() => { if (!cancelled) setUpdateAvailable(false); });
+    return () => { cancelled = true; };
+  }, [user?.is_admin]);
 
   const downloadBackup = async () => {
     setBackupLoading(true);
@@ -441,7 +452,7 @@ function AppLayout({ user, onLogout, onUserUpdated, children }) {
             <span className="fh-user-info"><strong>{user?.name || "Usuário"}</strong><span>{user?.is_admin ? "Administrador" : "Usuário"}</span></span>
           </button>
           <div className="fh-user-actions">
-            <button ref={settingsTriggerRef} className="fh-sidebar-action" onClick={() => { setSettingsOpen((open) => !open); setBackupError(""); }} aria-label="Abrir menu de opções" aria-expanded={settingsOpen} aria-haspopup="menu" title="Ajuda e backup"><Settings size={16} /></button>
+            <button ref={settingsTriggerRef} className="fh-sidebar-action" onClick={() => { setSettingsOpen((open) => !open); setBackupError(""); }} aria-label="Abrir menu de opções" aria-expanded={settingsOpen} aria-haspopup="menu" title={updateAvailable ? "Nova versão disponível" : "Ajuda e backup"}><Settings size={16} />{updateAvailable && <span className="fh-update-dot" aria-label="Nova versão disponível" />}</button>
             <button className="fh-sidebar-action" onClick={onLogout} aria-label="Sair" title="Sair"><LogOut size={16} /></button>
           </div>
         </div>
@@ -455,6 +466,11 @@ function AppLayout({ user, onLogout, onUserUpdated, children }) {
             {user?.is_admin && <Link className="fh-settings-action" role="menuitem" to="/usuarios" onClick={() => setSettingsOpen(false)}>
               <UserRound size={16} />
               <span>Usuários</span>
+            </Link>}
+            {user?.is_admin && <Link className="fh-settings-action" role="menuitem" to="/atualizacoes" onClick={() => setSettingsOpen(false)}>
+              <CloudDownload size={16} />
+              <span>Atualizações</span>
+              {updateAvailable && <span className="fh-update-badge">Nova</span>}
             </Link>}
             {!user?.shared_owner_id && <button className="fh-settings-action" role="menuitem" onClick={downloadBackup} disabled={backupLoading}>
               <FileText size={16} />
@@ -1348,15 +1364,10 @@ function FinanceApplication() {
   useEffect(() => {
     let mounted = true;
     const boot = async () => {
-      if (!localStorage.getItem("finance_token")) {
-        if (mounted) setChecking(false);
-        return;
-      }
       try {
         await refresh();
       } catch (requestError) {
         if (requestError.response?.status === 401) {
-          localStorage.removeItem("finance_token");
           if (mounted) setUser(null);
         } else if (mounted) {
           setLoadError("Não foi possível carregar os dados. Atualize a página para tentar novamente.");
@@ -1392,8 +1403,7 @@ function FinanceApplication() {
   };
 
   const logout = async () => {
-    try { await http.post("/auth/logout"); } catch { /* O token local também é removido. */ }
-    localStorage.removeItem("finance_token");
+    try { await http.post("/auth/logout"); } catch { /* A sessão local é limpa mesmo assim. */ }
     setUser(null);
     setData(null);
     setAccounts([]);
@@ -1423,6 +1433,7 @@ function FinanceApplication() {
         <Route path="/categorias" element={can(user, "categories") ? <CategoriesPage categories={categories} http={http} onChanged={refresh} canCreate={can(user, "categories", "create")} canEdit={can(user, "categories", "edit")} canDelete={can(user, "categories", "delete")} /> : <Navigate to="/" replace />} />
         <Route path="/planejamento" element={can(user, "planning") ? <PlanningPage categories={categories} budgets={budgets} goals={goals} http={http} onChanged={refresh} canCreate={can(user, "planning", "create")} canEdit={can(user, "planning", "edit")} canDelete={can(user, "planning", "delete")} /> : <Navigate to="/" replace />} />
         <Route path="/usuarios" element={user.is_admin ? <UsersPage /> : <Navigate to="/" replace />} />
+        <Route path="/atualizacoes" element={user.is_admin ? <SystemUpdatePage http={http} /> : <Navigate to="/" replace />} />
         <Route path="/ajuda" element={<TrainingPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
